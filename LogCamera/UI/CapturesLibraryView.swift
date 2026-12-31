@@ -15,35 +15,34 @@ struct CapturesLibraryView: View {
         NavigationStack {
             List {
                 Section {
-                    Label(
-                        "Clips are automatically saved to Photos AND stored here in uncompressed 10-bit Rec.2020 Apple Log. Connect your iPhone 17 to Windows (Apple Devices / iTunes → File Sharing → Log Cam → Captures) for full-speed USB transfers.",
-                        systemImage: "cable.connector"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-
-                Section("Recorded 10-bit Apple Log Clips (\(clips.count))") {
                     if clips.isEmpty {
-                        Text("No recorded clips yet.")
-                            .foregroundStyle(.secondary)
+                        ContentUnavailableView(
+                            "No Recorded Clips",
+                            systemImage: "film",
+                            description: Text("Recorded 10-bit Apple Log videos appear here and save automatically to Photos.")
+                        )
+                        .listRowBackground(Color.clear)
                     } else {
                         ForEach(clips) { clip in
-                            HStack {
+                            HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(clip.url.lastPathComponent)
                                         .font(.system(.subheadline, design: .monospaced))
                                         .fontWeight(.medium)
-                                    Text("\(Self.formatBytes(clip.sizeBytes)) • \(clip.createdAt.formatted(date: .abbreviated, time: .shortened))")
-                                        .font(.caption)
+                                        .foregroundStyle(.primary)
+                                    Text("\(Self.formatBytes(clip.sizeBytes)) · \(clip.createdAt.formatted(date: .abbreviated, time: .shortened))")
+                                        .font(.footnote)
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 ShareLink(item: clip.url) {
                                     Image(systemName: "square.and.arrow.up")
-                                        .padding(6)
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 44, height: 44)
                                 }
                                 .buttonStyle(.borderless)
+                                .accessibilityLabel("Share \(clip.url.lastPathComponent)")
                             }
                             .swipeActions(edge: .trailing) {
                                 Button(role: .destructive) {
@@ -54,18 +53,25 @@ struct CapturesLibraryView: View {
                             }
                         }
                     }
+                } header: {
+                    if !clips.isEmpty {
+                        Text("Clips (\(clips.count))")
+                    }
+                } footer: {
+                    Text("For uncompressed USB transfer on Windows, open Apple Devices or iTunes → File Sharing → Log Cam → Captures.")
                 }
             }
-            .navigationTitle("Apple Log Captures")
+            .navigationTitle("Captures")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .fontWeight(.semibold)
                 }
             }
             .onAppear(perform: reloadClips)
         }
+        .tint(.white)
         .preferredColorScheme(.dark)
     }
 

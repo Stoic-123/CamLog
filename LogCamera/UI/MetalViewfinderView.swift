@@ -1,11 +1,15 @@
 import SwiftUI
 import MetalKit
+import UIKit
 
 struct MetalViewfinderView: UIViewRepresentable {
     let processor: MetalLogProcessor?
     let frameGuide: FrameGuideOption
     let isFrontCamera: Bool
-    let onTapFocus: (CGPoint, CGPoint) -> Void
+    /// Called with (sensorNormalizedPoint, clampedScreenPointInView, isLongPressLock)
+    let onFocusGesture: (CGPoint, CGPoint, Bool) -> Void
+    /// Called with vertical EV delta in stops when dragging on the viewfinder
+    let onExposureDragDelta: (Float) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -19,12 +23,24 @@ struct MetalViewfinderView: UIViewRepresentable {
         mtkView.preferredFramesPerSecond = 60
         mtkView.isPaused = false
         mtkView.enableSetNeedsDisplay = false
-        mtkView.clearColor = MTLClearColor(red: 0.03, green: 0.03, blue: 0.03, alpha: 1.0)
+        mtkView.clearColor = MTLClearColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
         mtkView.backgroundColor = .black
+        mtkView.isUserInteractionEnabled = true
         mtkView.delegate = context.coordinator
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.cancelsTouchesInView = false
+
+        let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.45
+        tap.require(toFail: longPress)
+
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleVerticalPan(_:)))
+        pan.maximumNumberOfTouches = 1
+
         mtkView.addGestureRecognizer(tap)
+        mtkView.addGestureRecognizer(longPress)
+        mtkView.addGestureRecognizer(pan)
         return mtkView
     }
 
@@ -34,31 +50,99 @@ struct MetalViewfinderView: UIViewRepresentable {
 
     final class Coordinator: NSObject, MTKViewDelegate {
         var parent: MetalViewfinderView
+        /// Normalized aspect-fit scale in [-1, 1] NDC space from most recent draw pass
+        private var currentAbsScale = SIMD2<Float>(1.0, 1.0)
+        private var currentRotationMode: UInt32 = 1
+        private var lastPanY: CGFloat = 0
 
         init(_ parent: MetalViewfinderView) {
             self.parent = parent
         }
 
-        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
-            guard let view = gesture.view else { return }
-            let loc = gesture.location(in: view)
-            let ux = min(max(loc.x / max(view.bounds.width, 1), 0), 1)
-            let uy = min(max(loc.y / max(view.bounds.height, 1), 0), 1)
+        /// Computes the exact rendered video CGRect inside `view.bounds` (accounting for 4:3 or 16:9 letterbox bars)
+        private func renderedVideoRect(in bounds: CGRect) -> CGRect {
+            let sx = CGFloat(min(max(currentAbsScale.x, 0.05), 1.0))
+            let sy = CGFloat(min(max(currentAbsScale.y, 0.05), 1.0))
+            let videoW = bounds.width * sx
+            let videoH = bounds.height * sy
+            let originX = (bounds.width - videoW) * 0.5
+            let originY = (bounds.height - videoH) * 0.5
+            return CGRect(x: originX, y: originY, width: max(videoW, 1), height: max(videoH, 1))
+        }
 
-            // Map UI screen tap coordinates to native landscape-right camera sensor coordinates
-            let orientation = view.window?.windowScene?.interfaceOrientation ?? .portrait
-            let sensorPt: CGPoint
-            switch orientation {
-            case .landscapeRight:
-                sensorPt = CGPoint(x: ux, y: uy)
-            case .landscapeLeft:
-                sensorPt = CGPoint(x: 1.0 - ux, y: 1.0 - uy)
-            case .portraitUpsideDown:
-                sensorPt = CGPoint(x: 1.0 - uy, y: ux)
-            default:
-                sensorPt = CGPoint(x: uy, y: 1.0 - ux)
+        private func resolveTouch(_ loc: CGPoint, in view: UIView) -> (sensorPoint: CGPoint, screenPoint: CGPoint)? {
+            let videoRect = renderedVideoRect(in: view.bounds)
+            // Ignore accidental taps deep inside top/bottom black bars where HUD buttons sit
+            guard videoRect.insetBy(dx: -16, dy: -16).contains(loc) else {
+                return nil
             }
-            parent.onTapFocus(sensorPt, loc)
+
+            let clampedX = min(max(loc.x, videoRect.minX + 8), videoRect.maxX - 8)
+            let clampedY = min(max(loc.y, videoRect.minY + 8), videoRect.maxY - 8)
+
+            let fx = min(max((loc.x - videoRect.minX) / videoRect.width, 0.0), 1.0)
+            let fy = min(max((loc.y - videoRect.minY) / videoRect.height, 0.0), 1.0)
+
+            // Account for horizontal mirror on front camera
+            let uvX = parent.isFrontCamera ? (1.0 - fx) : fx
+            let uvY = fy
+
+            // Match the exact UV transform used in `viewfinderVertex` (AppleLogShaders.metal)
+            let sensorPt: CGPoint
+            switch currentRotationMode {
+            case 0: // Landscape Right (USB-C port on right — native sensor orientation)
+                sensorPt = CGPoint(x: uvX, y: uvY)
+            case 1: // Portrait upright (back camera)
+                sensorPt = CGPoint(x: uvY, y: 1.0 - uvX)
+            case 2: // Landscape Left (USB-C port on left)
+                sensorPt = CGPoint(x: 1.0 - uvX, y: 1.0 - uvY)
+            case 3: // Portrait Upside Down (or front portrait)
+                sensorPt = CGPoint(x: 1.0 - uvY, y: uvX)
+            default:
+                sensorPt = CGPoint(x: uvY, y: 1.0 - uvX)
+            }
+
+            return (sensorPt, CGPoint(x: clampedX, y: clampedY))
+        }
+
+        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            guard gesture.state == .ended,
+                  let view = gesture.view,
+                  let resolved = resolveTouch(gesture.location(in: view), in: view) else {
+                return
+            }
+            let haptic = UIImpactFeedbackGenerator(style: .light)
+            haptic.impactOccurred()
+            parent.onFocusGesture(resolved.sensorPoint, resolved.screenPoint, false)
+        }
+
+        @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+            guard gesture.state == .began,
+                  let view = gesture.view,
+                  let resolved = resolveTouch(gesture.location(in: view), in: view) else {
+                return
+            }
+            let haptic = UIImpactFeedbackGenerator(style: .medium)
+            haptic.impactOccurred()
+            parent.onFocusGesture(resolved.sensorPoint, resolved.screenPoint, true)
+        }
+
+        @objc func handleVerticalPan(_ gesture: UIPanGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            let y = gesture.location(in: view).y
+            switch gesture.state {
+            case .began:
+                lastPanY = y
+            case .changed:
+                let dy = lastPanY - y // Dragging up increases exposure (+EV)
+                lastPanY = y
+                let evDelta = Float(dy / max(view.bounds.height * 0.22, 120.0))
+                if abs(evDelta) > 0.001 {
+                    parent.onExposureDragDelta(evDelta)
+                }
+            default:
+                break
+            }
         }
 
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -85,18 +169,23 @@ struct MetalViewfinderView: UIViewRepresentable {
             let texAspect = texW / max(texH, 1)
             let viewAspect = viewW / max(viewH, 1)
 
-            var scale = SIMD2<Float>(1.0, 1.0)
+            var absScale = SIMD2<Float>(1.0, 1.0)
             if texAspect > viewAspect {
-                scale.y = viewAspect / texAspect
+                absScale.y = viewAspect / texAspect
             } else {
-                scale.x = texAspect / viewAspect
+                absScale.x = texAspect / viewAspect
             }
+
+            self.currentAbsScale = absScale
+            self.currentRotationMode = rotMode
+
+            var signedScale = absScale
             if parent.isFrontCamera {
-                scale.x = -scale.x
+                signedScale.x = -signedScale.x
             }
 
             var uniforms = ViewfinderUniforms(
-                scale: scale,
+                scale: signedScale,
                 rotationMode: rotMode,
                 showFrameGuide: parent.frameGuide.rawValue
             )

@@ -76,6 +76,8 @@ final class LogCameraEngine: NSObject, ObservableObject {
 
     @Published var isManualFocus: Bool = false
     @Published var manualLensPosition: Float = 0.5 // 0.0 near .. 1.0 infinity
+    @Published var isAEAFLocked: Bool = false
+    @Published var isAdjustingFocus: Bool = false
 
     @Published var isWhiteBalanceLocked: Bool = false
     @Published var whiteBalanceKelvin: Float = 5600.0
@@ -122,6 +124,8 @@ final class LogCameraEngine: NSObject, ObservableObject {
     private var activeOutputHeight: Int = 2160
     private var lastFrameTimestamp: CFTimeInterval = 0
     private var smoothedFPS: Double = 24.0
+    private var focusAdjustingObservation: NSKeyValueObservation?
+    private var subjectAreaObserver: NSObjectProtocol?
 
     override init() {
         let processor = MetalLogProcessor()
@@ -140,6 +144,10 @@ final class LogCameraEngine: NSObject, ObservableObject {
 
     deinit {
         stopRAWBurstTimer()
+        focusAdjustingObservation?.invalidate()
+        if let obs = subjectAreaObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -282,6 +290,7 @@ final class LogCameraEngine: NSObject, ObservableObject {
         captureSession.addInput(newVideoInput)
         self.videoInput = newVideoInput
         self.activeVideoDevice = device
+        observeDeviceFocusAndSubjectArea(for: device)
 
         // 2. Attach microphone audio input once
         if audioInput == nil,
@@ -566,9 +575,18 @@ final class LogCameraEngine: NSObject, ObservableObject {
                 try device.lockForConfiguration()
                 if self.isManualFocus && device.isLockingFocusWithCustomLensPositionSupported {
                     let pos = min(max(self.manualLensPosition, 0.0), 1.0)
+                    device.isSubjectAreaChangeMonitoringEnabled = false
                     device.setFocusModeLocked(lensPosition: pos, completionHandler: nil)
-                } else if device.isFocusModeSupported(.continuousAutoFocus) {
-                    device.focusMode = .continuousAutoFocus
+                    DispatchQueue.main.async { self.isAEAFLocked = false }
+                } else {
+                    if device.isFocusPointOfInterestSupported {
+                        device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5)
+                    }
+                    if device.isFocusModeSupported(.continuousAutoFocus) {
+                        device.focusMode = .continuousAutoFocus
+                    }
+                    device.isSubjectAreaChangeMonitoringEnabled = false
+                    DispatchQueue.main.async { self.isAEAFLocked = false }
                 }
                 device.unlockForConfiguration()
             } catch {
@@ -577,25 +595,108 @@ final class LogCameraEngine: NSObject, ObservableObject {
         }
     }
 
-    func focusAtNormalizedPoint(_ point: CGPoint) {
+    /// Focuses and spot-meters at an exact normalized sensor coordinate (0..1 in unrotated landscape-right sensor space).
+    /// When `lockAEAF` is true (long-press), focus and exposure remain locked until the next tap.
+    func focusAtNormalizedPoint(_ point: CGPoint, lockAEAF: Bool = false) {
+        let clamped = CGPoint(
+            x: min(max(point.x, 0.02), 0.98),
+            y: min(max(point.y, 0.02), 0.98)
+        )
+
+        DispatchQueue.main.async {
+            self.isManualFocus = false
+            self.isAEAFLocked = lockAEAF
+        }
+
         sessionQueue.async {
             guard let device = self.activeVideoDevice else { return }
             do {
                 try device.lockForConfiguration()
-                if device.isFocusPointOfInterestSupported && device.isFocusModeSupported(.autoFocus) {
-                    device.focusPointOfInterest = point
-                    device.focusMode = .autoFocus
+
+                // 1. Focus at tapped sensor coordinate
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = clamped
                 }
-                if device.isExposurePointOfInterestSupported && !self.isManualExposure {
-                    device.exposurePointOfInterest = point
-                    if device.isExposureModeSupported(.continuousAutoExposure) {
+                if device.isFocusModeSupported(.autoFocus) {
+                    device.focusMode = .autoFocus
+                } else if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+
+                // 2. Spot-meter exposure at tapped sensor coordinate (unless user is in full manual ISO/Shutter mode)
+                if !self.isManualExposure {
+                    if device.isExposurePointOfInterestSupported {
+                        device.exposurePointOfInterest = clamped
+                    }
+                    if device.isExposureModeSupported(.autoExpose) {
+                        device.exposureMode = .autoExpose
+                    } else if device.isExposureModeSupported(.continuousAutoExposure) {
                         device.exposureMode = .continuousAutoExposure
                     }
                 }
+
+                // 3. Enable scene-change monitoring for normal tap-to-focus so reframing smoothly resumes continuous AF/AE,
+                //    or disable it when AE/AF Lock is engaged so focus & exposure hold indefinitely.
+                device.isSubjectAreaChangeMonitoringEnabled = !lockAEAF
+
                 device.unlockForConfiguration()
             } catch {
                 print("Tap focus error: \(error)")
             }
+        }
+    }
+
+    func resetToContinuousAutoFocusAndExposure() {
+        DispatchQueue.main.async {
+            self.isAEAFLocked = false
+            self.isManualFocus = false
+        }
+        sessionQueue.async {
+            guard let device = self.activeVideoDevice else { return }
+            do {
+                try device.lockForConfiguration()
+                let center = CGPoint(x: 0.5, y: 0.5)
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = center
+                }
+                if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                if !self.isManualExposure {
+                    if device.isExposurePointOfInterestSupported {
+                        device.exposurePointOfInterest = center
+                    }
+                    if device.isExposureModeSupported(.continuousAutoExposure) {
+                        device.exposureMode = .continuousAutoExposure
+                    }
+                }
+                device.isSubjectAreaChangeMonitoringEnabled = false
+                device.unlockForConfiguration()
+            } catch {
+                print("Reset AF/AE error: \(error)")
+            }
+        }
+    }
+
+    private func observeDeviceFocusAndSubjectArea(for device: AVCaptureDevice) {
+        focusAdjustingObservation?.invalidate()
+        focusAdjustingObservation = device.observe(\.isAdjustingFocus, options: [.initial, .new]) { [weak self] dev, _ in
+            let adjusting = dev.isAdjustingFocus
+            DispatchQueue.main.async {
+                self?.isAdjustingFocus = adjusting
+            }
+        }
+
+        if let existing = subjectAreaObserver {
+            NotificationCenter.default.removeObserver(existing)
+        }
+        subjectAreaObserver = NotificationCenter.default.addObserver(
+            forName: .AVCaptureDeviceSubjectAreaDidChange,
+            object: device,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self = self, !self.isAEAFLocked, !self.isManualFocus else { return }
+            self.resetToContinuousAutoFocusAndExposure()
         }
     }
 

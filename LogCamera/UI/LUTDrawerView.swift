@@ -17,50 +17,52 @@ struct LUTDrawerView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Display Monitoring LUT") {
-                    Picker("LUT Mode", selection: $lutManager.mode) {
+                Section("Display Transform") {
+                    Picker("Monitoring Mode", selection: $lutManager.mode) {
                         ForEach(PreviewLUTMode.allCases) { mode in
                             Text(mode.title).tag(mode)
                         }
                     }
                     .pickerStyle(.inline)
 
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("LUT Intensity")
+                            Text("Intensity")
                             Spacer()
                             Text("\(Int(lutManager.intensity * 100))%")
-                                .font(.system(.body, design: .monospaced))
+                                .font(.system(.subheadline, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }
                         Slider(value: $lutManager.intensity, in: 0.0...1.0)
-                            .tint(.yellow)
+                            .tint(.white)
                     }
+                    .padding(.vertical, 4)
 
                     Toggle(isOn: $lutManager.bakeIntoRecording) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Bake LUT into Recorded File")
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Bake LUT into Recorded Video")
                             Text(lutManager.bakeIntoRecording
-                                 ? "Warning: Recorded video will have the LUT permanently baked in."
-                                 : "Off (Recommended): Records pure flat 10-bit Apple Log for grading.")
-                                .font(.caption)
-                                .foregroundStyle(lutManager.bakeIntoRecording ? .orange : .secondary)
+                                 ? "Active LUT will be permanently encoded into the video file."
+                                 : "Records pure flat 10-bit Apple Log for post-production grading.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                         }
                     }
+                    .tint(Color(UIColor.systemGray))
                 }
 
-                Section {
+                Section("3D .cube Library") {
                     Button {
                         showFileImporter = true
                     } label: {
-                        Label("Import 3D .cube LUT from Files", systemImage: "square.and.arrow.down.on.square")
-                            .fontWeight(.semibold)
-                            .foregroundStyle(.yellow)
+                        Label("Import .cube LUT…", systemImage: "plus")
+                            .foregroundStyle(.primary)
+                            .fontWeight(.medium)
                     }
 
                     if lutManager.savedLUTs.isEmpty {
-                        Text("No custom .cube LUTs imported yet. Tap above or drop .cube files into Log Cam → LUTs via USB File Sharing.")
-                            .font(.caption)
+                        Text("No custom 3D LUTs imported yet.")
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(lutManager.savedLUTs) { item in
@@ -68,17 +70,18 @@ struct LUTDrawerView: View {
                                 lutManager.selectLUT(item)
                             } label: {
                                 HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
+                                    VStack(alignment: .leading, spacing: 3) {
                                         Text(item.name)
                                             .foregroundStyle(.primary)
                                         Text(item.fileURL.lastPathComponent)
-                                            .font(.caption2)
+                                            .font(.footnote)
                                             .foregroundStyle(.secondary)
                                     }
                                     Spacer()
                                     if lutManager.selectedLUT?.id == item.id && lutManager.mode == .customCube {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(.yellow)
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(.primary)
                                     }
                                 }
                             }
@@ -91,22 +94,20 @@ struct LUTDrawerView: View {
                             }
                         }
                     }
-                } header: {
-                    Text("Custom 3D .cube Library")
                 }
 
                 if let err = lutManager.lastErrorMessage {
-                    Section("Notice") {
+                    Section("Error") {
                         Text(err)
-                            .font(.caption)
-                            .foregroundStyle(.red)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
-            .navigationTitle("Apple Log & 3D LUTs")
+            .navigationTitle("Color & LUTs")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .fontWeight(.semibold)
                 }
@@ -126,6 +127,7 @@ struct LUTDrawerView: View {
                 }
             }
         }
+        .tint(.white)
         .preferredColorScheme(.dark)
     }
 }

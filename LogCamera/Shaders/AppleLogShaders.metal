@@ -625,10 +625,10 @@ fragment half4 viewfinderFragment(
             float margin = 0.5f * (1.0f - visibleFraction);
             float vCoord = rotated90 ? in.texCoord.x : in.texCoord.y;
             float dist = min(abs(vCoord - margin), abs(vCoord - (1.0f - margin)));
-            if (dist < 0.0018f) {
-                return half4(1.0h, 0.82h, 0.2h, 0.85h);
+            if (dist < 0.0014f) {
+                return half4(1.0h, 1.0h, 1.0h, 0.55h);
             } else if (vCoord < margin || vCoord > (1.0f - margin)) {
-                color.rgb *= 0.38h;
+                color.rgb *= 0.35h;
             }
         }
     }
