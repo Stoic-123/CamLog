@@ -34,7 +34,7 @@ jobs:
 
       - name: Build Unsigned Release App (arm64 iOS)
         run: |
-          set -o pipefail
+          set +e
           xcodebuild clean build \
             -project LogCamera.xcodeproj \
             -scheme LogCamera \
@@ -47,7 +47,15 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            AD_HOC_CODE_SIGNING_ALLOWED=YES
+            AD_HOC_CODE_SIGNING_ALLOWED=YES 2>&1 | tee xcodebuild.log
+          BUILD_EXIT=${PIPESTATUS[0]}
+          if [ $BUILD_EXIT -ne 0 ]; then
+            echo "=== XCODEBUILD ERRORS ==="
+            grep -E "(error:|fatal error:)" xcodebuild.log | head -n 40 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit $BUILD_EXIT
+          fi
 
       - name: Ad-Hoc Pseudo-Sign & Package Unsigned .ipa
         run: |

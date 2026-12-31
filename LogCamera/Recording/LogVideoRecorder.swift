@@ -285,12 +285,12 @@ final class LogVideoRecorder {
     private static func buildQuickTimeMetadata(engineLabel: String) -> [AVMetadataItem] {
         let commentItem = AVMutableMetadataItem()
         commentItem.keySpace = .quickTimeMetadata
-        commentItem.key = AVMetadataKey.quickTimeMetadataKeyComment as NSString
+        commentItem.key = AVMetadataKey.quickTimeMetadataKeyComment.rawValue as NSString
         commentItem.value = "Apple Log (Rec.2020 10-bit) • \(engineLabel)" as NSString
 
         let softwareItem = AVMutableMetadataItem()
         softwareItem.keySpace = .quickTimeMetadata
-        softwareItem.key = AVMetadataKey.quickTimeMetadataKeySoftware as NSString
+        softwareItem.key = AVMetadataKey.quickTimeMetadataKeySoftware.rawValue as NSString
         softwareItem.value = "LogCam Open Gate 1.0" as NSString
 
         return [commentItem, softwareItem]
