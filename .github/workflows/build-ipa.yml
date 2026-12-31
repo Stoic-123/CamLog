@@ -1,0 +1,83 @@
+name: Build Unsigned iOS IPA
+
+on:
+  push:
+    branches: [ "main", "master" ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Compile Swift + Metal & Package IPA
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Select Latest Stable Xcode
+        run: |
+          xcodebuild -version
+
+      - name: Ensure XcodeGen is Installed
+        run: |
+          if ! command -v xcodegen &> /dev/null; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode Project
+        run: |
+          xcodegen generate
+
+      - name: Build Unsigned Release App (arm64 iOS)
+        run: |
+          set -o pipefail
+          xcodebuild clean build \
+            -project LogCamera.xcodeproj \
+            -scheme LogCamera \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+      - name: Ad-Hoc Pseudo-Sign & Package Unsigned .ipa
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/LogCamera.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Error: LogCamera.app was not found at $APP_PATH"
+            exit 1
+          fi
+
+          rm -rf Payload LogCamera-Unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/LogCamera.app
+
+          # Strip any stray signature artifacts and apply clean ad-hoc signature
+          # required by AltStore, SideStore, and Sideloadly re-signers.
+          rm -rf Payload/LogCamera.app/_CodeSignature
+          codesign --force --deep --sign - --timestamp=none Payload/LogCamera.app
+
+          zip -qry LogCamera-Unsigned.ipa Payload
+          ls -lh LogCamera-Unsigned.ipa
+
+      - name: Upload Unsigned IPA Artifact (AltStore / SideStore / Sideloadly)
+        uses: actions/upload-artifact@v4
+        with:
+          name: LogCamera-Unsigned-IPA
+          path: LogCamera-Unsigned.ipa
+          retention-days: 30
+
+      - name: Attach IPA to GitHub Release (on version tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: LogCamera-Unsigned.ipa
