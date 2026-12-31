@@ -429,7 +429,7 @@ final class LogCameraEngine: NSObject, ObservableObject {
         self.activeOutputWidth = max(w, 1280)
         self.activeOutputHeight = max(h, 720)
 
-        let subType = CMVideoFormatDescriptionGetMediaSubType(device.activeFormat.formatDescription)
+        let subType = CMFormatDescriptionGetMediaSubType(device.activeFormat.formatDescription)
         let is10Bit = (subType == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
                        subType == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange ||
                        device.activeFormat.isVideoHDRSupported)
@@ -483,7 +483,7 @@ final class LogCameraEngine: NSObject, ObservableObject {
             let is4x3 = abs(aspect - (4.0 / 3.0)) < 0.06
             let is16x9 = abs(aspect - (16.0 / 9.0)) < 0.06
 
-            let subType = CMVideoFormatDescriptionGetMediaSubType(desc)
+            let subType = CMFormatDescriptionGetMediaSubType(desc)
             let is10BitX420 = (subType == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
                                subType == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange)
 
